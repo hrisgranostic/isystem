@@ -61,3 +61,12 @@ Bisa juga pakai parameter `?sheet=` untuk langsung mengisi link, contohnya
 - `app.js` berisi tampilan dan sinkronisasi.
 - Library dimuat dari CDN: Tailwind, Chart.js, SheetJS (xlsx).
 - Ambil data dari Google Sheets memakai endpoint export `format=xlsx`. Kalau browser memblokir (CORS), pakai upload manual.
+
+
+## Login, Admin, dan Backend (history lintas PC)
+
+Kalau `config.js` berisi `API_URL`, aplikasi meminta login **NIK + PIN**. Akun dibuat admin lewat tombol **Kelola User**.
+Daftar perusahaan (beserta link isystem) dan history rekap disimpan di Google Sheet backend milik Granostic, jadi tetap ada walau pindah PC. Browser hanya menyimpan cache dan dibersihkan saat logout.
+Kalau `API_URL` kosong, aplikasi jalan mode lokal seperti sebelumnya (tanpa login).
+
+Cara pasang backend: lihat [backend/PANDUAN.md](backend/PANDUAN.md).

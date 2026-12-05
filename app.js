@@ -65,8 +65,49 @@
     },
     get(k) { return this.run('readonly', s => s.get(k)).catch(() => null); },
     set(k, v) { return this.run('readwrite', s => s.put(v, k)).catch(e => console.warn('Gagal simpan data:', e)); },
-    del(k) { return this.run('readwrite', s => s.delete(k)).catch(() => null); }
+    del(k) { return this.run('readwrite', s => s.delete(k)).catch(() => null); },
+    clear() { return this.run('readwrite', s => s.clear()).catch(() => null); }
   };
+
+  // ---------- Backend (mode login) ----------
+  const API = MCUApi;
+  const remote = API.enabled();
+  const isAdmin = () => !!(state.user && state.user.role === 'admin');
+  async function rcall(action, payload) {
+    try { return await API.call(action, payload); }
+    catch (e) { if (e.code === 'auth') showLogin('Sesi habis, silakan login lagi.'); throw e; }
+  }
+  const verKey = id => 'ver:' + id;
+
+  async function pullRemote(id, force) {
+    const known = force ? '' : ((await Store.get(verKey(id))) || '');
+    const local = await Store.get(id);
+    const r = await rcall('historyGet', { companyId: id, knownVersion: local ? known : '' });
+    if (r.unchanged) return null;
+    if (!r.data) { await Store.set(verKey(id), r.version || ''); return null; }
+    const merged = local ? C.mergeDatasets(r.data, local) : r.data;
+    await Store.set(id, merged);
+    await Store.set(verKey(id), r.version);
+    return merged;
+  }
+
+  async function pushRemote(id, ds, retry = true) {
+    const base = (await Store.get(verKey(id))) || '';
+    try {
+      const r = await rcall('historySave', { companyId: id, data: ds, baseVersion: base });
+      await Store.set(verKey(id), r.version);
+    } catch (e) {
+      if (e.code === 'conflict' && retry) {
+        const merged = await pullRemote(id, true);
+        const cur = merged || (await Store.get(id)) || ds;
+        const final = cur === ds ? ds : C.mergeDatasets(cur, ds);
+        await Store.set(id, final);
+        applyDataset(final); storedInfo(final);
+        return pushRemote(id, final, false);
+      }
+      throw e;
+    }
+  }
 
   function storedInfo(ds) {
     const el = $('stored-info');
@@ -82,15 +123,34 @@
     if (co) await Store.set(co.id, merged);
     applyDataset(merged);
     storedInfo(merged);
+    if (remote && co) {
+      const noVer = !(await Store.get(verKey(co.id)));
+      if (noVer || !old || JSON.stringify(old) !== JSON.stringify(merged)) {
+        try { await pushRemote(co.id, merged); }
+        catch (e) { showAlert('err', `Data tampil, tapi gagal disimpan ke backend: ${esc(e.message)}`); return false; }
+      }
+    }
+    return true;
   }
 
   async function loadStored() {
     const co = activeCompany();
-    const ds = co ? await Store.get(co.id) : null;
+    let ds = co ? await Store.get(co.id) : null;
     if (ds) {
       applyDataset(ds);
       storedInfo(ds);
       setStatus('Menampilkan data tersimpan. Klik Sync Sekarang untuk memperbarui.', 'slate');
+    }
+    if (remote && co) {
+      try {
+        const merged = await pullRemote(co.id, false);
+        if (merged) {
+          ds = merged;
+          applyDataset(merged);
+          storedInfo(merged);
+          setStatus('Riwayat dimuat dari backend.', 'slate');
+        }
+      } catch (e) { if (e.code !== 'auth') showAlert('err', `Gagal memuat riwayat dari backend: ${esc(e.message)}`); }
     }
     return !!ds;
   }
@@ -98,10 +158,15 @@
   async function clearStored() {
     const co = activeCompany();
     if (!co) return;
-    if (!window.confirm(`Hapus data tersimpan untuk "${co.name}" dari browser ini? Data di Google Sheets tidak terpengaruh. Setelah itu data akan ditarik ulang dari sheet.`)) return;
+    const msg = remote
+      ? `Hapus cache "${co.name}" dari browser ini? Riwayat di backend tetap aman dan akan dimuat ulang.`
+      : `Hapus data tersimpan untuk "${co.name}" dari browser ini? Data di Google Sheets tidak terpengaruh. Setelah itu data akan ditarik ulang dari sheet.`;
+    if (!window.confirm(msg)) return;
     await Store.del(co.id);
+    await Store.del(verKey(co.id));
     resetView();
     storedInfo(null);
+    if (remote) await loadStored();
     if (C.extractSheetId($('sheet-url').value)) syncFromSheet(false);
   }
 
@@ -123,11 +188,11 @@
       if (type.includes('text/html')) throw new Error('Sheet masih privat. Ubah share ke "Siapa saja yang memiliki link (Viewer)".');
       const buf = await res.arrayBuffer();
       const wb = XLSX.read(new Uint8Array(buf), { type: 'array', cellDates: false });
-      await applyMerged(C.buildDataset(wb, XLSX, 'Google Sheets'));
+      const saved = await applyMerged(C.buildDataset(wb, XLSX, 'Google Sheets'));
       updateActiveCompany({ url: raw.trim() });
       const now = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       setStatus(`Tersinkron pukul ${now}`, 'emerald');
-      if (!silent) showAlert('ok', `Sinkron berhasil pukul <b>${now}</b>.`);
+      if (!silent && saved !== false) showAlert('ok', `Sinkron berhasil pukul <b>${now}</b>.`);
     } catch (err) {
       console.error('Sync error:', err);
       setStatus('Gagal sinkron', 'rose');
@@ -142,12 +207,12 @@
     const reader = new FileReader();
     reader.onload = async e => {
       try {
-        ensureCompanyForSync();
+        await ensureCompanyForSync();
         renderCompanies();
         const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellDates: false });
-        await applyMerged(C.buildDataset(wb, XLSX, file.name));
+        const saved = await applyMerged(C.buildDataset(wb, XLSX, file.name));
         setStatus(`Data dari file ${file.name}`, 'emerald');
-        showAlert('ok', `Berhasil membaca <b>${esc(file.name)}</b>.`);
+        if (saved !== false) showAlert('ok', `Berhasil membaca <b>${esc(file.name)}</b>.`);
       } catch (err) {
         showAlert('err', `Gagal membaca file: ${esc(err.message)}`);
       }
@@ -367,7 +432,7 @@
     XLSX.writeFile(wb, `Laporan Monitoring MCU ${ds.latestDate || 'data'}.xlsx`);
   }
 
-  // ---------- Perusahaan tersimpan ----------
+  // ---------- Perusahaan ----------
   function getCompanies() { return loadConfig().companies || []; }
   function activeCompany() {
     const cfg = loadConfig();
@@ -375,8 +440,21 @@
   }
   function updateActiveCompany(patch) {
     const cfg = loadConfig();
-    const list = (cfg.companies || []).map(c => (c.id === cfg.activeId ? { ...c, ...patch } : c));
-    saveConfig({ companies: list });
+    const cur = (cfg.companies || []).find(c => c.id === cfg.activeId);
+    if (!cur) return;
+    const next = { ...cur, ...patch };
+    saveConfig({ companies: (cfg.companies || []).map(c => (c.id === cur.id ? next : c)) });
+    if (remote && (next.name !== cur.name || next.url !== cur.url)) {
+      rcall('saveCompany', { id: next.id, nama: next.name, link: next.url })
+        .catch(e => { if (e.code !== 'auth') showAlert('err', `Gagal menyimpan perusahaan ke backend: ${esc(e.message)}`); });
+    }
+  }
+  async function refreshCompanies() {
+    const r = await rcall('listCompanies');
+    const list = r.companies.map(c => ({ id: c.id, name: c.nama, url: c.link }));
+    const cfg = loadConfig();
+    const keep = list.some(c => c.id === cfg.activeId) ? cfg.activeId : (list[0] ? list[0].id : null);
+    saveConfig({ companies: list, activeId: keep });
   }
   function renderCompanies() {
     const cfg = loadConfig();
@@ -387,11 +465,16 @@
     const co = activeCompany();
     $('company-name').value = co ? co.name : '';
     $('sheet-url').value = co ? co.url : '';
+    $('btn-company-del').classList.toggle('hidden-force', remote && !isAdmin());
   }
-  function addCompany() {
-    const id = 'c' + Date.now();
-    const list = [...getCompanies(), { id, name: `Perusahaan ${getCompanies().length + 1}`, url: '' }];
-    saveConfig({ companies: list, activeId: id });
+  async function addCompany() {
+    let id = 'c' + Date.now();
+    const name = `Perusahaan ${getCompanies().length + 1}`;
+    if (remote) {
+      try { id = (await rcall('saveCompany', { nama: name, link: '' })).company.id; }
+      catch (e) { showAlert('err', `Gagal menambah perusahaan: ${esc(e.message)}`); return; }
+    }
+    saveConfig({ companies: [...getCompanies(), { id, name, url: '' }], activeId: id });
     resetView();
     renderCompanies();
     $('company-name').focus();
@@ -404,11 +487,18 @@
     storedInfo(null);
     loadStored().then(() => { if (C.extractSheetId($('sheet-url').value)) syncFromSheet(false); });
   }
-  function deleteCompany() {
+  async function deleteCompany() {
     const co = activeCompany();
     if (!co) return;
-    if (!window.confirm(`Hapus perusahaan "${co.name}" dari daftar beserta data tersimpannya di browser ini? (Data di Google Sheets tidak terpengaruh)`)) return;
-    Store.del(co.id);
+    const msg = remote
+      ? `Hapus perusahaan "${co.name}" beserta SELURUH riwayatnya di backend? Ini tidak bisa dibatalkan.`
+      : `Hapus perusahaan "${co.name}" dari daftar beserta data tersimpannya di browser ini? (Data di Google Sheets tidak terpengaruh)`;
+    if (!window.confirm(msg)) return;
+    if (remote) {
+      try { await rcall('deleteCompany', { id: co.id }); }
+      catch (e) { showAlert('err', `Gagal menghapus: ${esc(e.message)}`); return; }
+    }
+    Store.del(co.id); Store.del(verKey(co.id));
     const list = getCompanies().filter(c => c.id !== co.id);
     saveConfig({ companies: list, activeId: list[0] ? list[0].id : null });
     resetView();
@@ -422,11 +512,95 @@
     setStatus('', 'slate');
     hideAlert();
   }
-  function ensureCompanyForSync() {
+  async function ensureCompanyForSync() {
     // kalau user langsung tempel link tanpa membuat perusahaan, buatkan otomatis
-    if (!activeCompany()) {
-      const id = 'c' + Date.now();
-      saveConfig({ companies: [...getCompanies(), { id, name: $('company-name').value.trim() || 'Perusahaan 1', url: '' }], activeId: id });
+    if (activeCompany()) return;
+    const name = $('company-name').value.trim() || 'Perusahaan 1';
+    let id = 'c' + Date.now();
+    if (remote) id = (await rcall('saveCompany', { nama: name, link: '' })).company.id;
+    saveConfig({ companies: [...getCompanies(), { id, name, url: '' }], activeId: id });
+  }
+
+  // ---------- Login & Admin ----------
+  function showLogin(msg) {
+    $('login-overlay').classList.remove('hidden-force');
+    $('login-err').textContent = msg || '';
+    $('login-pin').value = '';
+    $('login-nik').focus();
+  }
+  function logout() {
+    API.setToken('');
+    Promise.all([Store.clear()]).finally(() => {
+      try { localStorage.removeItem(CONFIG_KEY); } catch (e) { /* abaikan */ }
+      location.reload();
+    });
+  }
+  async function doLogin(ev) {
+    ev.preventDefault();
+    const btn = $('login-btn');
+    btn.disabled = true; $('login-err').textContent = '';
+    try {
+      const r = await API.call('login', { nik: $('login-nik').value.trim(), pin: $('login-pin').value });
+      API.setToken(r.token);
+      state.user = r.user;
+      $('login-overlay').classList.add('hidden-force');
+      await startApp();
+    } catch (e) { $('login-err').textContent = e.message; }
+    finally { btn.disabled = false; }
+  }
+  function renderUserBar() {
+    $('user-bar').classList.remove('hidden-force');
+    $('user-name').textContent = state.user.nama;
+    $('user-role').textContent = state.user.role === 'admin' ? 'Admin' : 'User';
+    $('btn-admin').classList.toggle('hidden-force', !isAdmin());
+  }
+  async function submitPin(ev) {
+    ev.preventDefault();
+    $('pin-err').textContent = '';
+    try {
+      await rcall('changePin', { oldPin: $('pin-old').value, newPin: $('pin-new').value });
+      $('pin-overlay').classList.add('hidden-force');
+      showAlert('ok', 'PIN berhasil diganti.');
+    } catch (e) { $('pin-err').textContent = e.message; }
+  }
+  let userList = [];
+  function renderUsers() {
+    $('user-table').innerHTML = userList.map(u => `<tr class="border-t border-slate-100">
+      <td class="py-1.5 pr-3 font-mono">${esc(u.nik)}</td><td class="pr-3">${esc(u.nama)}</td>
+      <td class="pr-3">${u.role === 'admin' ? 'Admin' : 'User'}</td>
+      <td class="pr-3">${u.aktif ? 'Aktif' : '<span class="text-rose-600">Nonaktif</span>'}</td>
+      <td class="text-right whitespace-nowrap"><button data-edit="${esc(u.nik)}" class="text-teal-700 font-semibold mr-2">Ubah</button><button data-del="${esc(u.nik)}" class="text-rose-600 font-semibold">Hapus</button></td></tr>`).join('');
+  }
+  function resetUserForm() {
+    $('uf-nik').value = ''; $('uf-nik').disabled = false; $('uf-nama').value = ''; $('uf-pin').value = '';
+    $('uf-role').value = 'user'; $('uf-aktif').checked = true; $('user-err').textContent = '';
+    $('user-form-title').textContent = 'Tambah user baru';
+  }
+  async function openAdmin() {
+    $('admin-overlay').classList.remove('hidden-force');
+    resetUserForm();
+    try { userList = (await rcall('listUsers')).users; renderUsers(); }
+    catch (e) { $('user-err').textContent = e.message; }
+  }
+  async function submitUser(ev) {
+    ev.preventDefault();
+    $('user-err').textContent = '';
+    try {
+      const r = await rcall('saveUser', { nik: $('uf-nik').value.trim(), nama: $('uf-nama').value.trim(), role: $('uf-role').value, aktif: $('uf-aktif').checked, pin: $('uf-pin').value });
+      userList = r.users; renderUsers(); resetUserForm();
+    } catch (e) { $('user-err').textContent = e.message; }
+  }
+  async function userTableClick(e) {
+    const ed = e.target.closest('[data-edit]'), del = e.target.closest('[data-del]');
+    if (ed) {
+      const u = userList.find(x => x.nik === ed.dataset.edit); if (!u) return;
+      $('uf-nik').value = u.nik; $('uf-nik').disabled = true; $('uf-nama').value = u.nama; $('uf-pin').value = '';
+      $('uf-role').value = u.role; $('uf-aktif').checked = u.aktif;
+      $('user-form-title').textContent = `Ubah user ${u.nik} (PIN kosong = tidak diubah)`;
+    } else if (del) {
+      if (!window.confirm(`Hapus user ${del.dataset.del}?`)) return;
+      try { userList = (await rcall('deleteUser', { nik: del.dataset.del })).users; renderUsers(); }
+      catch (err) { $('user-err').textContent = err.message; }
     }
   }
 
@@ -493,11 +667,21 @@
   }
 
   function bind() {
-    $('btn-sync').addEventListener('click', () => { ensureCompanyForSync(); updateActiveCompany({ name: $('company-name').value.trim() || 'Perusahaan', url: $('sheet-url').value.trim() }); renderCompanies(); syncFromSheet(false); });
+    $('btn-sync').addEventListener('click', async () => { try { await ensureCompanyForSync(); } catch (e) { showAlert('err', esc(e.message)); return; } updateActiveCompany({ name: $('company-name').value.trim() || 'Perusahaan', url: $('sheet-url').value.trim() }); renderCompanies(); syncFromSheet(false); });
     $('btn-company-add').addEventListener('click', addCompany);
     $('btn-company-del').addEventListener('click', deleteCompany);
     $('company-select').addEventListener('change', e => { if (e.target.value) selectCompany(e.target.value); });
     $('company-name').addEventListener('change', () => { if (activeCompany()) { updateActiveCompany({ name: $('company-name').value.trim() || 'Perusahaan' }); renderCompanies(); } });
+    $('login-form').addEventListener('submit', doLogin);
+    $('btn-logout').addEventListener('click', logout);
+    $('btn-pin').addEventListener('click', () => { $('pin-old').value = ''; $('pin-new').value = ''; $('pin-err').textContent = ''; $('pin-overlay').classList.remove('hidden-force'); });
+    $('pin-cancel').addEventListener('click', () => $('pin-overlay').classList.add('hidden-force'));
+    $('pin-form').addEventListener('submit', submitPin);
+    $('btn-admin').addEventListener('click', openAdmin);
+    $('admin-close').addEventListener('click', () => $('admin-overlay').classList.add('hidden-force'));
+    $('user-form').addEventListener('submit', submitUser);
+    $('uf-reset').addEventListener('click', resetUserForm);
+    $('user-table').addEventListener('click', userTableClick);
     $('btn-export-rekap').addEventListener('click', exportRekap);
     $('btn-clear-stored').addEventListener('click', clearStored);
     $('auto-sync').addEventListener('change', e => setAutoSync(parseInt(e.target.value, 10) || 0));
@@ -522,25 +706,41 @@
     });
   }
 
-  function init() {
-    bind();
-    let cfg = loadConfig();
-    const param = new URLSearchParams(location.search).get('sheet');
-    // migrasi dari versi lama (satu link saja)
-    if (!cfg.companies && cfg.sheetUrl) saveConfig({ companies: [{ id: 'c0', name: 'Perusahaan 1', url: cfg.sheetUrl }], activeId: 'c0' });
-    if (param) {
-      const id = 'c' + Date.now();
-      saveConfig({ companies: [...getCompanies(), { id, name: 'Dari link', url: param }], activeId: id });
-    }
-    cfg = loadConfig();
-    renderCompanies();
-    $('auto-sync').value = String(cfg.autoSyncMs || 0);
-    loadStored().then(() => {
+  function startApp() {
+    return (async () => {
+      if (remote) {
+        renderUserBar();
+        try { await refreshCompanies(); }
+        catch (e) { if (e.code !== 'auth') showAlert('err', `Gagal memuat daftar perusahaan: ${esc(e.message)}`); }
+      }
+      let cfg = loadConfig();
+      const param = new URLSearchParams(location.search).get('sheet');
+      // migrasi dari versi lama (satu link saja) — hanya mode lokal
+      if (!remote && !cfg.companies && cfg.sheetUrl) saveConfig({ companies: [{ id: 'c0', name: 'Perusahaan 1', url: cfg.sheetUrl }], activeId: 'c0' });
+      if (param) {
+        let id = 'c' + Date.now();
+        if (remote) { try { id = (await rcall('saveCompany', { nama: 'Dari link', link: param })).company.id; } catch (e) { showAlert('err', esc(e.message)); id = null; } }
+        if (id) saveConfig({ companies: [...getCompanies(), { id, name: 'Dari link', url: param }], activeId: id });
+      }
+      cfg = loadConfig();
+      renderCompanies();
+      $('auto-sync').value = String(cfg.autoSyncMs || 0);
+      await loadStored();
       if (C.extractSheetId($('sheet-url').value)) {
         if (cfg.autoSyncMs > 0) setAutoSync(cfg.autoSyncMs);
         else syncFromSheet(true);
       }
-    });
+    })();
+  }
+
+  async function init() {
+    bind();
+    if (!remote) { await startApp(); return; }
+    if (API.getToken()) {
+      try { state.user = (await API.call('me')).user; await startApp(); return; }
+      catch (e) { showLogin(e.code === 'auth' ? '' : e.message); return; }
+    }
+    showLogin();
   }
 
   init();

@@ -25,6 +25,12 @@
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
     <div>
       <h1 class="text-base sm:text-lg font-bold tracking-tight">Monitoring Rekap MCU</h1>
+      <div id="user-bar" class="hidden-force flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
+        <span>Login: <b id="user-name" class="text-slate-700"></b> <span id="user-role" class="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 font-semibold"></span></span>
+        <button id="btn-admin" class="hidden-force px-2 py-0.5 rounded-lg bg-slate-800 text-white font-semibold">Kelola User</button>
+        <button id="btn-pin" class="px-2 py-0.5 rounded-lg bg-white border border-slate-200 font-semibold">Ganti PIN</button>
+        <button id="btn-logout" class="px-2 py-0.5 rounded-lg bg-white border border-slate-200 font-semibold">Keluar</button>
+      </div>
       <p id="source-label" class="text-xs text-slate-500 mt-0.5">Belum ada sumber data. Tempel link Google Sheets isystem di bawah.</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
@@ -172,6 +178,61 @@
   </div>
 </main>
 
+<!-- Login -->
+<div id="login-overlay" class="hidden-force fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+  <form id="login-form" class="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 space-y-3">
+    <h2 class="text-lg font-bold">Masuk</h2>
+    <p class="text-xs text-slate-500">Monitoring Rekap MCU. Akun dibuat oleh admin.</p>
+    <input id="login-nik" type="text" autocomplete="username" placeholder="NIK" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30">
+    <input id="login-pin" type="password" autocomplete="current-password" placeholder="PIN" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30">
+    <p id="login-err" class="text-xs text-rose-600 min-h-[1rem]"></p>
+    <button id="login-btn" type="submit" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold">Masuk</button>
+  </form>
+</div>
+
+<!-- Ganti PIN -->
+<div id="pin-overlay" class="hidden-force fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+  <form id="pin-form" class="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 space-y-3">
+    <h2 class="text-lg font-bold">Ganti PIN</h2>
+    <input id="pin-old" type="password" placeholder="PIN lama" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+    <input id="pin-new" type="password" placeholder="PIN baru (min. 6 karakter)" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+    <p id="pin-err" class="text-xs text-rose-600 min-h-[1rem]"></p>
+    <div class="flex gap-2">
+      <button type="button" id="pin-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Batal</button>
+      <button type="submit" class="flex-1 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-semibold">Simpan</button>
+    </div>
+  </form>
+</div>
+
+<!-- Admin: kelola user -->
+<div id="admin-overlay" class="hidden-force fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-6 space-y-4">
+    <div class="flex items-center justify-between">
+      <h2 class="text-lg font-bold">Kelola User</h2>
+      <button id="admin-close" class="text-sm font-semibold text-slate-500">Tutup</button>
+    </div>
+    <div class="overflow-x-auto"><table class="w-full text-xs">
+      <thead><tr class="text-left text-slate-400 uppercase"><th class="py-1.5 pr-3">NIK</th><th class="pr-3">Nama</th><th class="pr-3">Role</th><th class="pr-3">Status</th><th></th></tr></thead>
+      <tbody id="user-table"></tbody>
+    </table></div>
+    <form id="user-form" class="border-t border-slate-200 pt-4 grid grid-cols-2 gap-2">
+      <p id="user-form-title" class="col-span-2 text-sm font-semibold">Tambah user baru</p>
+      <input id="uf-nik" placeholder="NIK" class="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl">
+      <input id="uf-nama" placeholder="Nama" class="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl">
+      <input id="uf-pin" type="text" autocomplete="off" placeholder="PIN (min. 6; kosong = tidak diubah)" class="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl">
+      <select id="uf-role" class="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"><option value="user">User</option><option value="admin">Admin</option></select>
+      <label class="col-span-2 text-xs flex items-center gap-2"><input id="uf-aktif" type="checkbox" checked> Akun aktif</label>
+      <p id="user-err" class="col-span-2 text-xs text-rose-600 min-h-[1rem]"></p>
+      <div class="col-span-2 flex gap-2">
+        <button type="button" id="uf-reset" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold">Kosongkan</button>
+        <button type="submit" class="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-semibold">Simpan user</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script src="api.js"></script>
 <script src="core.js"></script>
 <script src="app.js"></script>
 </body>
