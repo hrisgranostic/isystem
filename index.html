@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Monitoring Rekap MCU</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background: #f8fafc; color: #0f172a; }
+    .tab-on { background: #0d9488; color: #fff; }
+    .tab-off { background: #f1f5f9; color: #334155; }
+    .pill-on { background: #0d9488; color: #fff; }
+    .pill-off { background: #fff; color: #334155; }
+    .hidden-force { display: none !important; }
+  </style>
+</head>
+<body class="antialiased">
+
+<header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+    <div>
+      <h1 class="text-base sm:text-lg font-bold tracking-tight">Monitoring Rekap MCU</h1>
+      <p id="source-label" class="text-xs text-slate-500 mt-0.5">Belum ada sumber data. Tempel link Google Sheets isystem di bawah.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <select id="company-select" class="px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold max-w-[200px]"></select>
+      <button id="btn-company-add" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold">+ Perusahaan</button>
+      <button id="btn-company-del" class="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold">Hapus</button>
+      <input id="company-name" type="text" placeholder="Nama perusahaan"
+        class="w-40 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30">
+      <input id="sheet-url" type="text" placeholder="Tempel link Google Sheets isystem perusahaan ini..."
+        class="w-full sm:w-80 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/30">
+      <button id="btn-sync" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold">Sync Sekarang</button>
+      <select id="auto-sync" class="px-2.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold">
+        <option value="0">Auto-sync: Mati</option>
+        <option value="30000">Tiap 30 detik</option>
+        <option value="60000">Tiap 1 menit</option>
+        <option value="300000">Tiap 5 menit</option>
+      </select>
+      <label class="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold cursor-pointer">
+        Upload .xlsx
+        <input id="file-input" type="file" accept=".xlsx,.xls,.csv,.ods" class="hidden">
+      </label>
+      <button id="btn-export-rekap" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Download Rekap</button>
+      <button id="btn-export-all" class="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-semibold">Export Semua</button>
+    </div>
+  </div>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-2">
+    <p id="status" class="text-[11px] text-slate-500"></p>
+    <p id="stored-info" class="text-[11px] text-slate-400"></p>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+  <div id="alert" class="hidden-force px-4 py-3 rounded-xl text-xs font-medium border"></div>
+
+  <div id="empty-state" class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+    <p class="font-semibold text-slate-700 mb-2">Belum ada data yang ditampilkan</p>
+    <p>Klik <b>+ Perusahaan</b>, isi nama dan tempel link Google Sheets isystem-nya, lalu klik <b>Sync Sekarang</b>. Perusahaan tersimpan, jadi lain kali tinggal pilih dari daftar.<br>
+    Pastikan akses sheet sudah diset ke <b>"Siapa saja yang memiliki link (Viewer)"</b>.</p>
+  </div>
+
+  <div id="dashboard" class="hidden-force space-y-6">
+
+    <!-- Filter tanggal -->
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-xs font-semibold text-slate-500 mr-1">Tanggal MCU:</span>
+      <div id="date-pills" class="flex flex-wrap gap-1.5"></div>
+    </div>
+
+    <!-- KPI -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Registrasi</p>
+        <p class="text-[11px] text-slate-500">Scan registrasi</p>
+        <p class="mt-2 text-3xl font-extrabold" id="kpi-reg">0</p>
+        <p class="mt-2 text-[11px] text-slate-500" id="kpi-reg-detail"></p>
+      </div>
+      <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">QC Masuk</p>
+        <p class="text-[11px] text-slate-500">Berkas diperiksa QC</p>
+        <p class="mt-2 text-3xl font-extrabold" id="kpi-masuk">0</p>
+      </div>
+      <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">QC Completed</p>
+        <p class="text-[11px] text-slate-500">Lengkap &amp; lolos QC</p>
+        <p class="mt-2 text-3xl font-extrabold text-emerald-600"><span id="kpi-completed">0</span> <span id="kpi-completed-pct" class="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">0%</span></p>
+      </div>
+      <div class="bg-white rounded-2xl p-5 border border-amber-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase tracking-wider text-amber-700">Belum Lengkap</p>
+        <p class="text-[11px] text-slate-500">QC NOT Completed</p>
+        <p class="mt-2 text-3xl font-extrabold" id="kpi-notcomp">0</p>
+      </div>
+      <div class="bg-white rounded-2xl p-5 border border-indigo-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase tracking-wider text-indigo-700">Belum Kembali</p>
+        <p class="text-[11px] text-slate-500">Berkas belum masuk QC</p>
+        <p class="mt-2 text-3xl font-extrabold" id="kpi-belum">0</p>
+        <p class="mt-2 text-[11px] text-slate-500">Kembali melengkapi: <b id="kpi-kembali">0</b></p>
+      </div>
+    </section>
+
+    <!-- Grafik baris 1 -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold">Distribusi Jam Kedatangan</h2>
+        <p class="text-xs text-slate-500 mb-3" id="hourly-sub"></p>
+        <div class="relative h-64"><canvas id="chart-hourly"></canvas></div>
+      </div>
+      <div class="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold">Status QC per Tanggal</h2>
+        <p class="text-xs text-slate-500 mb-3">Completed, belum lengkap, dan belum kembali</p>
+        <div class="relative h-64"><canvas id="chart-qc"></canvas></div>
+      </div>
+    </section>
+
+    <!-- Grafik baris 2 -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div class="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h2 class="text-base font-bold">Sebaran Paket MCU</h2>
+            <p class="text-xs text-slate-500" id="paket-sub"></p>
+          </div>
+          <div class="inline-flex rounded-xl bg-slate-100 p-1">
+            <button id="btn-pkt-reg" class="px-2.5 py-1 rounded-lg text-xs font-semibold">Registrasi</button>
+            <button id="btn-pkt-qc" class="px-2.5 py-1 rounded-lg text-xs font-semibold">QC</button>
+          </div>
+        </div>
+        <div class="relative h-64"><canvas id="chart-paket"></canvas></div>
+      </div>
+      <div class="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold">Realisasi Item Pemeriksaan</h2>
+        <p class="text-xs text-slate-500 mb-3" id="exam-sub"></p>
+        <div id="exam-items" class="space-y-3"></div>
+        <div id="exam-drawer" class="hidden-force mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900"></div>
+      </div>
+    </section>
+
+    <!-- Tabel -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      <div class="p-5 border-b border-slate-200 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold">Daftar Tindak Lanjut</h2>
+            <p class="text-xs text-slate-500">Pilih tab untuk melihat daftar. Ikuti filter tanggal di atas.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="table-search" type="text" placeholder="Cari nama, NIK, nomor, paket..."
+              class="w-full sm:w-64 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/30">
+            <button id="btn-export-tab" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold">Export Tab Ini</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2" id="tab-buttons"></div>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs sm:text-sm">
+          <thead id="table-head" class="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500"></thead>
+          <tbody id="table-body" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-500" id="table-footer"></div>
+    </section>
+
+    <div class="text-center"><button id="btn-clear-stored" class="text-[11px] text-rose-600 underline">Hapus data tersimpan perusahaan ini</button></div>
+    <p class="text-[11px] text-slate-400 text-center">Data yang pernah masuk disimpan permanen di browser ini (IndexedDB), jadi tanggal lama tetap ada walau isystem sudah berubah. Daftar perusahaan, link sheet, dan pengaturan auto-sync ikut tersimpan.</p>
+  </div>
+</main>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
